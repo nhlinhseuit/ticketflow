@@ -1,0 +1,30 @@
+# .NET
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+TestResults/
+
+# Node / Next.js
+**/node_modules/
+**/.next/
+**/out/
+**/dist/
+**/.turbo/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+**/secrets/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local infrastructure data
+**/data/
+**/volumes/
