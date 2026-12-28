@@ -1,0 +1,40 @@
+
+sequenceDiagram
+    actor Client
+    participant API as API / Booking use case
+    participant DB as PostgreSQL - Bookings and Saga owned data
+    participant Relay as Outbox Relay
+    participant MQ as RabbitMQ booking.commands
+    participant Worker as Booking Command Worker
+    Client->>API: Booking request + stable idempotency key
+    alt Invalid, conflict, rate-limited or unavailable before acceptance
+        API-->>Client: Appropriate error, no claim of accepted work
+    else Same identity/key and same payload already accepted
+        API-->>Client: Original operation identity/result
+    else New valid operation
+        API->>DB: Local TX: booking QUEUED + idempotency result + BookingRequested Outbox
+        alt Transaction fails
+            DB-->>API: Rollback, no partial accepted intent
+            API-->>Client: Error, retry safely with same key
+        else Transaction commits
+            DB-->>API: Commit
+            API-->>Client: 202 + booking ID, not confirmed
+            Note over Client,DB: Lost HTTP response: retry same key and recover original booking
+        end
+    end
+    Note over DB,Relay: Relay polls independently and only publishes committed Outbox rows
+    Relay->>DB: Short TX: atomically claim pending Outbox batch (set PROCESSING + lease)
+    DB-->>Relay: Commit claim and return claimed records
+    Relay->>MQ: Publish persistent BookingRequested outside DB transaction
+    alt Broker unavailable or confirm unknown
+        Note over Relay,MQ: Keep Outbox unpublished, bounded retry after recovery, alert backlog
+    else Broker confirms durable publication
+        MQ-->>Relay: Publisher confirm
+        Relay->>DB: Short TX: mark published
+        Note over Relay,MQ:wrap: If Relay crashes after RabbitMQ confirms publication but before the Outbox record is marked PUBLISHED, the same message may be published again after recovery. Consumers must detect duplicates using the stable message ID and Inbox.
+        MQ-->>Worker: Deliver command to one competing worker
+        Worker->>DB: In one local transaction, record the message in Inbox, create or update persistent Saga state, and save the next command to Outbox if needed, commit before ACK
+        DB-->>Worker: Commit
+        Worker->>MQ: ACK after durable commit
+        Note over DB,Worker: If Worker crashes after DB commit but before RabbitMQ ACK, the message is redelivered. Inbox detects the duplicate and prevents Saga from starting twice. persisted Saga state and Outbox allow the workflow to resume.
+    end

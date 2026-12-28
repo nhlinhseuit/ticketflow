@@ -1,0 +1,76 @@
+sequenceDiagram
+    participant Saga as Persisted Booking Saga / recovery worker
+    participant BDB as PostgreSQL table - Bookings / Saga owned data
+    participant Inv as Inventory application port
+    participant IDB as PostgreSQL table - Inventory owned data
+    participant Pay as Payment simulator application port
+    participant PDB as PostgreSQL table - Payments owned data
+    Note over Saga,Pay: Each module owns its database and local transactions. A module can only update its own database, never another module's data.
+    Note over Saga,BDB: Restart resumes durable step/result, not a fresh booking or payment
+    Saga->>BDB: Persist RESERVING step and recovery metadata
+    Saga->>Inv: Reserve quantity idempotently
+    Inv->>IDB: Local TX: conditional available >= q and sale window open at DB time, available -q, held +q, insert HELD
+    alt Insufficient capacity or SALE_WINDOW_CLOSED
+        IDB-->>Inv: No allocation
+        Inv-->>Saga: Definitive rejection, no hold
+        Saga->>BDB: Local TX: FAILED + BookingFailed Outbox
+    else Hold created or original hold returned on retry
+        IDB-->>Inv: Committed hold identity
+        Inv-->>Saga: HELD
+        Saga->>BDB: Persist stable payment identity and next step
+        Saga->>Inv: Protect HELD for payment before expires_at
+        Inv->>IDB: Conditional HELD to PAYMENT_PENDING, no counter delta
+        alt Expiry won before protection
+            IDB-->>Inv: EXPIRED, no payment protection
+            Inv-->>Saga: Expired durable result
+            Saga->>BDB: Finalize EXPIRED, do not start payment
+        else Hold is due but expiry transition not yet committed
+            IDB-->>Inv: Still HELD, protection rejected
+            Inv-->>Saga: Not protected, no payment allowed
+            Saga->>BDB: Persist nonterminal recovery step, await/recheck Inventory expiry result
+        else Protection committed
+            IDB-->>Inv: PAYMENT_PENDING
+            Inv-->>Saga: Protected hold
+            Saga->>BDB: Persist PAYMENT_PENDING and payment step
+            Saga->>Pay: Invoke/resume same payment idempotency key
+            Pay->>PDB: Local TX: same operation, deterministic actual outcome
+            PDB-->>Pay: Commit pending/success/decline
+            Pay-->>Saga: Definitive result, pending or simulated lost/ambiguous response
+            opt Timeout, lost response or unknown outcome
+                Saga->>BDB: Persist PAYMENT_UNKNOWN + reconciliation metadata
+                Saga->>Inv: Record unknown protection idempotently
+                Inv->>IDB: PAYMENT_PENDING to PAYMENT_UNKNOWN, counters unchanged
+                Note over Inv,IDB: Crash before UNKNOWN update is safe: PAYMENT_PENDING already protects hold
+            end
+            loop Pending or unknown: bounded scheduled recovery until definitive status
+                Saga->>Pay: Status lookup/resume using same operation identity
+                Pay->>PDB: Read authoritative simulator result
+                PDB-->>Pay: Actual status
+                Pay-->>Saga: Pending, unknown, success or decline
+                Saga->>BDB: Persist attempts, next attempt, error and deadline
+                opt Deadline exceeded while unresolved
+                    Note over Saga,IDB: Recovery worker alerts operator, retain hold, never synthesize decline
+                end
+            end
+            opt Resuming from PAYMENT_UNKNOWN with authoritative status
+                Saga->>Inv: Return protected reservation to PAYMENT_PENDING
+                Inv->>IDB: Conditional transition, no counter delta
+                Saga->>BDB: Return booking to PAYMENT_PENDING for finalization
+            end
+            alt Verified payment SUCCEEDED
+                Saga->>Inv: Commit same reservation idempotently
+                Inv->>IDB: Local TX: PAYMENT_PENDING to COMMITTED, held -q, sold +q
+                IDB-->>Inv: Durable commit result
+                Inv-->>Saga: COMMITTED
+                Note over Saga,IDB: Failed call/crash: recover same commit result, never release sold inventory
+                Saga->>BDB: Local TX: CONFIRMED + BookingConfirmed Outbox
+            else Verified payment DECLINED
+                Saga->>Inv: Release same reservation idempotently
+                Inv->>IDB: Local TX: PAYMENT_PENDING to RELEASED, held -q, available +q
+                IDB-->>Inv: Durable release result
+                Inv-->>Saga: RELEASED
+                Note over Saga,IDB: Failed release: persist compensation pending, retry, booking not yet FAILED
+                Saga->>BDB: Local TX: FAILED + BookingFailed Outbox only after release
+            end
+        end
+    end

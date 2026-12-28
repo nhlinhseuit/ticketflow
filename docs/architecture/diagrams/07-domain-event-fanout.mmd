@@ -1,0 +1,25 @@
+flowchart TB
+    Booking["Bookings / Saga: terminal state + BookingConfirmed or BookingFailed Outbox"]
+    Inventory["Inventory: expiry transition + ReservationExpired Outbox"]
+    Relay["Outbox Relay - persistent publish, confirms; duplicate publication possible"]
+    Events["RabbitMQ topic exchange: ticketflow.domain-events"]
+    TQ["ticket-issuance.queue - own retry / DLQ"]
+    NQ["notification.queue - own retry / DLQ"]
+    RQ["readmodel.queue - own retry / DLQ"]
+    Tickets["Ticket Issuance: own Inbox + exactly quantity ticket rows + TicketIssued Outbox in one TX; then ACK"]
+    Notifications["Notification intake: own Inbox + in-app state / delivery intents in one TX; then ACK"]
+    ReadModel["Read Projection: own Inbox + projection in one TX; then ACK"]
+    Dispatch["Email dispatcher - durable intent claims and bounded retry outside booking TX"]
+    Mail["Mailpit - accepted SMTP may duplicate after crash before SENT"]
+    Booking --> Relay
+    Inventory --> Relay
+    Relay -->|"Broker boundary, at-least-once"| Events
+    Events -->|"BookingConfirmed"| TQ
+    Events -->|"BookingConfirmed, BookingFailed, ReservationExpired, TicketIssued"| NQ
+    Events -->|"BookingConfirmed, BookingFailed, ReservationExpired, TicketIssued"| RQ
+    TQ --> Tickets
+    NQ --> Notifications
+    RQ --> ReadModel
+    Tickets -->|"Committed TicketIssued Outbox"| Relay
+    Notifications -->|"Durable delivery intent"| Dispatch
+    Dispatch -->|"SMTP acceptance then persist SENT"| Mail

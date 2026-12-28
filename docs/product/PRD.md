@@ -54,12 +54,13 @@ Seat maps/assigned seats, real payment processing, refunds, coupons, loyalty, mu
 - PostgreSQL decides whether reservation succeeds.
 - Public availability is informational and may be stale.
 - Reservation expiry is evaluated against persisted UTC `expires_at` and status.
+- New inventory is allocated only while the sale window is open at PostgreSQL time inside the reservation transaction; the Booking API check is preliminary only.
 - `PAYMENT_PENDING`/`PAYMENT_UNKNOWN` are not automatically released by ordinary expiry processing.
 - Confirmed payment must not be represented as failed due to transport timeout.
 
 ## Baseline assumptions and clarified boundaries
 
-- A booking requests a positive integer quantity for one event and one user/session identity. Backend validation rejects invalid quantities and enforces the event sale window. Exact boundary responses, key scoping and retention belong to PLAN-003/BKG-001.
+- A booking requests a positive integer quantity for one event and one user/session identity. Backend validation rejects invalid quantities and enforces the event sale window (see [Sale window rule](#sale-window-rule)). Exact boundary responses, key scoping and retention belong to PLAN-003/BKG-001.
 - Same identity, idempotency key and payload return the original operation, including concurrent retries; a changed payload conflicts.
 - `202 Accepted` means durable intent, not a hold, payment success or a ticket. This is the target after QUEUE-001; earlier phases may use the direct application flow documented in SYSTEM_OVERVIEW.
 - Active holds include `HELD`, `PAYMENT_PENDING` and `PAYMENT_UNKNOWN`, even after the original expiry timestamp. Passage of time alone changes no inventory counters. See [invariants](../architecture/INVARIANTS.md) and [state transitions](../architecture/STATE_MACHINES.md).
@@ -70,6 +71,24 @@ Seat maps/assigned seats, real payment processing, refunds, coupons, loyalty, mu
 - Notification intents are deduplicated. SMTP acceptance and recording SENT cannot be atomic; a crash between them may produce duplicate email. External delivery is not exactly once.
 - PostgreSQL owns inventory, bookings, simulator outcomes and Saga state. Redis, browser state and projections never authorize business decisions. Owned local module transactions and recoverable Saga steps bridge changes; no global transaction is assumed.
 - Operator setup/inspection is for the local demo. PLAN-001 adds neither a production identity system nor a post-sale capacity-editing feature. Production authorization and capacity mutation policy need separate decisions if requested.
+
+## Sale window rule
+
+Decided by the Product Owner on 2026-12-27.
+
+- The sale window is the half-open interval `[sale_starts_at, sale_ends_at)` in UTC. A ticket can be newly reserved only while the window is open **at the moment Inventory allocates it**.
+- The window is checked in two places, and they serve different purposes:
+
+| When | Check | Purpose | Authoritative? |
+|---|---|---|---|
+| Booking API receives the request | Preliminary check against the Events read path | Fail fast: a request for a closed event gets a synchronous error and no booking intent, Outbox command or 202 | No |
+| Inventory reservation executes | The same conditional statement that decrements availability, evaluated with PostgreSQL transaction time | Guarantee the window is still open when the ticket is actually held | **Yes** |
+
+- Queue delay is the reason the API check is not enough. Example: window 10:00–11:00, request at 10:59:50 gets `202 Accepted`, worker reserves at 11:00:05. Result: booking `FAILED` with reason `SALE_WINDOW_CLOSED`; no inventory is reserved and Payment is never started. 202 only ever meant durable intent.
+- The authoritative check, the availability condition and the counter mutation are one atomic statement in one Inventory transaction, so the window cannot close between "check passed" and "inventory updated". PostgreSQL time is used instead of the application-server clock so every worker judges the boundary by the same clock.
+- Module ownership: Events owns the sale window definition. Inventory keeps its own copy of `sale_starts_at`/`sale_ends_at` on its inventory row, written when the event's inventory is created at publish (EVT-001). Inventory never reads Events tables. Changing a published sale window is out of MVP scope, like post-sale capacity editing. Adding it later requires updating Inventory's copy through an Inventory application port, serialized on the same row.
+- The window gates **new allocation only**. A retry of a reservation that already succeeded before close returns the original hold, even after close. Holds acquired before close continue normally through payment, commit, release or expiry after close. Inventory released or expired after close is not resold.
+- The window is not re-checked at payment, commit or confirmation. A buyer who held a ticket in time is not penalized because payment finished after close.
 
 ## Non-functional verification mapping
 

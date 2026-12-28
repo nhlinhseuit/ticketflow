@@ -1,0 +1,26 @@
+flowchart TB
+    Browser["Browser - untrusted requests, indicative availability"]
+    subgraph System["TicketFlow - initial deployment model, target after Phases 5/6"]
+        Web["Next.js Web - TypeScript"]
+        subgraph Backend["Modular monolith - two hosts, in-process business modules"]
+            API["ASP.NET Core API host - inbound HTTP adapters; Events, Bookings, Inventory, ReadModel use cases"]
+            Worker[".NET Worker host - command adapter, persisted Saga, relay, expiry, reconciliation, Tickets, Notifications, projections"]
+        end
+        PG[("PostgreSQL - module-owned business state, Outbox, Inbox, Saga")]
+        Broker["RabbitMQ - booking.commands and independent domain-event subscriber queues"]
+        Redis[("Redis - disposable read cache and shared admission control")]
+        Mail["Mailpit - SMTP sink, introduced with NOTIF-001"]
+        Telemetry["Observability - OpenTelemetry; Prometheus, Grafana, Tempo"]
+    end
+    Browser -->|"HTTPS"| Web
+    Browser -->|"HTTPS API requests via configured client"| API
+    Web -->|"HTTP API reads when server-rendered"| API
+    API -->|"Owned module adapters: short SQL transactions"| PG
+    Worker -->|"Owned module adapters: short SQL transactions"| PG
+    API -->|"Network: cache and admission control, never inventory authority"| Redis
+    Worker -->|"Network: publish with confirms, consume then ACK after durable commit"| Broker
+    Worker -->|"Network: SMTP outside transactions"| Mail
+    API -.->|"Logs, metrics, traces"| Telemetry
+    Worker -.->|"Logs, metrics, traces including DB and broker operations"| Telemetry
+    PG -.->|"Database operational metrics"| Telemetry
+    Broker -.->|"Queue depth, age and delivery metrics"| Telemetry

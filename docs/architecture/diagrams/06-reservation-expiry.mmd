@@ -1,0 +1,35 @@
+sequenceDiagram
+    participant Timer as Expiry Worker instances
+    participant Inv as Inventory application port
+    participant DB as PostgreSQL - Inventory owned data
+    participant Saga as Booking Saga recovery
+    participant BDB as PostgreSQL - Bookings / Saga owned data
+    Timer->>Inv: Expire bounded batch at UTC now (in-process)
+    Inv->>DB: Short TX: claim eligible HELD with expires_at <= now
+    alt Payment protection or another terminal transition already won
+        DB-->>Inv: Conditional update affects no eligible row
+        Inv-->>Timer: Skip, no counter change
+    else Eligible HELD expiry wins
+        Inv->>DB: Same TX: HELD to EXPIRED, held -q, available +q, ReservationExpired Outbox
+        alt Database error before commit
+            DB-->>Inv: Rollback all changes
+            Inv-->>Timer: Retry bounded batch after recovery
+        else Commit succeeds
+            DB-->>Inv: Durable expiry result
+            Inv-->>Timer: Expired once
+            Note over Timer,DB: Second worker or retry sees EXPIRED and cannot release twice
+        end
+    end
+    Note over Inv,DB: PAYMENT_PENDING and PAYMENT_UNKNOWN excluded even after original expires_at
+    Saga->>Inv: Resume protect/reservation status using same identity
+    Inv->>DB: Read durable result / conditional protection
+    DB-->>Inv: Durable reservation status / conditional protection result
+    Inv-->>Saga: Owned application result
+    alt EXPIRED before payment invocation
+        Saga->>BDB: Persist booking EXPIRED idempotently
+        Note over Saga,BDB: No payment invocation, ReservationExpired fans out via Outbox relay
+    else Protected payment already won
+        Note over Inv,Saga: Continue payment/reconciliation, ordinary expiry cannot release
+    else Still HELD after rollback or pending expiry
+        Note over Inv,Saga: Resume conditional expiry/protection by UTC guard, no payment until protected
+    end

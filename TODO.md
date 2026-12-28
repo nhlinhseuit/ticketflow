@@ -17,8 +17,8 @@
 
 ## A. Product & architecture planning
 
-- [!] **[PLAN-001](docs/tasks/PHASE-00-product-and-architecture-baseline.md)** — Product requirements, business rules & invariants *(Phase 0; Planning)*
-- [ ] **[PLAN-002](docs/tasks/PHASE-00-product-and-architecture-baseline.md)** — System context, containers & critical sequence diagrams *(Phase 0; Planning)* — depends: PLAN-001
+- [x] **[PLAN-001](docs/tasks/PHASE-00-product-and-architecture-baseline.md)** — Product requirements, business rules & invariants *(Phase 0; Planning)*
+- [x] **[PLAN-002](docs/tasks/PHASE-00-product-and-architecture-baseline.md)** — System context, containers & critical sequence diagrams *(Phase 0; Planning)* — depends: PLAN-001
 - [ ] **[PLAN-003](docs/tasks/PHASE-00-product-and-architecture-baseline.md)** — API contracts, event envelope & architecture decision records *(Phase 0; Planning)* — depends: PLAN-001, PLAN-002
 
 ## B. Repository & developer experience
@@ -97,3 +97,6 @@ Core backlog: 44 tasks. Optional architecture-evolution backlog: 3 tasks.
 |---|---|---|---|
 | — | — | Initial backlog created | Planning scaffold only; no application task has been implemented. |
 | 2026-12-27 | PLAN-001 | NOT_STARTED -> BLOCKED | Product/state documents refined; 15 invariant mappings and local links checked. Required git status/diff verification blocked: supplied directory has no .git metadata. Snapshot whitespace review used as supplemental evidence; human walkthrough pending. |
+| 2026-12-27 | PLAN-001 | BLOCKED -> DONE | Git available at 7c8635b; git diff --check passed. Rechecked 15 invariant mappings, 23 task references and local links; payment walkthrough delivered in chat. Phase 00 design approval remains separate. |
+| 2026-12-27 | PLAN-002 | NOT_STARTED -> DONE | Seven Mermaid sources parse successfully; context/container/Inventory ports and booking, payment, expiry, fan-out reviewed against states/topology. Routing/failure ownership and two walkthroughs documented; git diff --check and scope checks passed. |
+| 2026-12-27 | PLAN-001 | DONE -> DONE (amendment) | Review fixed stale BLOCKED note; PO-decided sale-window rule added (PRD, STATE_MACHINES, INV-16, diagram 05, overview row). 16/16 invariant mappings, links and git diff --check passed; 7 diagrams parse on a copy (repo diagram 03 lacks final newline, untouched). Human walkthrough pending. |

@@ -1,0 +1,86 @@
+flowchart TB
+    subgraph Hosts["API / Worker composition roots - same Inventory use cases"]
+        REST["REST inbound adapter - early direct booking flow"]
+        Command["Booking worker / Saga inbound adapter"]
+        Expiry["Expiry worker inbound adapter"]
+        OutboxHost["Outbox worker host - background dispatcher"]
+    end
+
+    subgraph Application["Inventory.Application - depends on Domain"]
+        Inbound["Inbound ports: reserve, protect, commit, release, expire, dispatch outbox"]
+        UseCases["Application use cases - legal conditional transitions and transaction orchestration"]
+        Outbound["Outbound ports - transaction-aware persistence, Outbox storage, event publisher and clock"]
+    end
+
+    Domain["Inventory.Domain - quantities, states and invariants; no project/framework dependencies"]
+
+    subgraph Infrastructure["Inventory.Infrastructure - depends on Application / Domain"]
+        SQL["PostgreSQL adapter - conditional UPDATE, reservation state, Inventory Outbox in one local transaction"]
+        Clock["UTC clock adapter - controlled clock in tests"]
+        RabbitPublisher["RabbitMQ publisher adapter - AMQP publish and publisher confirmation"]
+    end
+
+    PG[("Inventory-owned PostgreSQL data")]
+    RabbitMQ[("RabbitMQ")]
+    Saga["Downstream Booking Saga / workflow"]
+
+    %% Inbound adapters
+    REST -->|"In-process invocation"| Inbound
+    Command -->|"In-process invocation; no HTTP to Inventory"| Inbound
+    Expiry -->|"In-process invocation"| Inbound
+    OutboxHost -->|"Invoke Outbox dispatch use case"| Inbound
+
+    %% Application core
+    Inbound --> UseCases
+    UseCases -->|"Uses pure business rules"| Domain
+    UseCases -->|"Depends on interfaces"| Outbound
+
+    %% Infrastructure implementations
+    SQL -.->|"Implements persistence and Outbox storage ports"| Outbound
+    Clock -.->|"Implements clock port"| Outbound
+    RabbitPublisher -.->|"Implements event publisher port"| Outbound
+
+    %% PostgreSQL
+    SQL -->|"Network SQL; short local transaction; no payment/broker wait"| PG
+
+    %% Asynchronous Outbox delivery
+    OutboxHost -->|"Starts background dispatcher"| Outbound
+    Outbound -->|"Read pending Outbox / mark delivered"| SQL
+    Outbound -->|"Publish integration event"| RabbitPublisher
+    RabbitPublisher -->|"AMQP publish + publisher confirmation"| RabbitMQ
+    RabbitMQ -->|"InventoryReserved event"| Saga
+
+    %% Runtime flow explanation
+    subgraph RuntimeFlow["RUNTIME FLOW - Reserve 2 GA tickets"]
+        direction TB
+
+        F1["1. REST receives booking request"]
+        F2["2. Map request to ReserveInventoryCommand"]
+        F3["3. Inbound port invokes ReserveInventoryUseCase"]
+        F4["4. Application coordinates use case; Domain validates quantity, state and invariants"]
+        F5["5. Application invokes outbound persistence port"]
+        F6["6. PostgreSQL adapter executes conditional UPDATE + reservation INSERT + Outbox INSERT"]
+        F7["7. PostgreSQL COMMIT"]
+
+        F8["8. Application returns reservation success to REST / Attendee"]
+
+        F9["9. Outbox Worker reads committed pending Outbox record"]
+        F10["10. Publish InventoryReserved to RabbitMQ"]
+        F11["11. Receive Publisher Confirmation and mark Outbox record as delivered"]
+        F12["12. Downstream Saga consumes event and continues workflow - e.g. request Payment"]
+
+        F1 --> F2 --> F3 --> F4 --> F5 --> F6 --> F7
+
+        F7 --> F8
+
+        F7 --> F9 --> F10 --> F11 --> F12
+
+        Note["IMPORTANT:<br/>After PostgreSQL COMMIT, REST response and Outbox delivery proceed independently.<br/>Inventory does not wait for RabbitMQ publication or Payment completion.<br/>Outbox delivery is asynchronous and may retry, so duplicate events are possible."]
+
+        F8 -.-> Note
+        F12 -.-> Note
+    end
+
+    %% Visual grouping
+    classDef note fill:#fff3cd,stroke:#d39e00,color:#664d03
+    class Note note

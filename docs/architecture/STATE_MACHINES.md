@@ -19,7 +19,7 @@ PLAN-001 defines business states and legal guards. These are conceptual rules, n
 | New intent | QUEUED | Valid async request; booking, idempotency result and command Outbox commit before 202. |
 | QUEUED | RESERVING | Deduplicated worker starts/resumes persisted workflow. Earlier direct flow starts here without claiming queue durability. |
 | RESERVING | PAYMENT_PENDING | Hold acquired and durably protected before simulator invocation. |
-| RESERVING | FAILED | Definitive rejection such as insufficient capacity; no hold exists or required release completed. |
+| RESERVING | FAILED | Definitive rejection such as insufficient capacity or `SALE_WINDOW_CLOSED` at authoritative reservation time; no hold exists or required release completed. Payment never starts. |
 | RESERVING | EXPIRED | Eligible HELD expiry won before protection; payment must not start. |
 | PAYMENT_PENDING | PAYMENT_UNKNOWN | Timeout/lost response/ambiguous result; persist reference and recovery metadata. |
 | PAYMENT_UNKNOWN | PAYMENT_PENDING | Same operation reconciled to pending or a definitive result ready for finalization. |
@@ -34,7 +34,7 @@ HELD, PAYMENT_PENDING and PAYMENT_UNKNOWN all contribute quantity to held invent
 
 | From | To | Guard | Counter delta for quantity q |
 |---|---|---|---|
-| None | HELD | Positive q, authoritative available >= q | available -q, held +q |
+| None | HELD | Positive q, authoritative available >= q, and Inventory-owned sale window open at PostgreSQL transaction time (`sale_starts_at <= now < sale_ends_at`), all in one conditional statement. Idempotent retry of an existing hold returns it without re-checking the window. | available -q, held +q |
 | HELD | PAYMENT_PENDING | Conditional protection wins before expiry: persisted UTC now < expires_at; no payment started yet | None |
 | HELD | EXPIRED | Conditional expiry wins with expires_at <= persisted UTC now | held -q, available +q |
 | HELD | RELEASED | Definitive pre-payment workflow failure; no possible payment side effect | held -q, available +q |
@@ -44,6 +44,10 @@ HELD, PAYMENT_PENDING and PAYMENT_UNKNOWN all contribute quantity to held invent
 | PAYMENT_PENDING | RELEASED | Verified definitive payment failure; conditional/idempotent release | held -q, available +q |
 
 Counter mutation, reservation insert/transition and its Outbox record (when messaging is introduced) share one Inventory transaction. Protection-versus-expiry is a conditional database race; only one wins. Payment must never start if protection loses. Protected holds remain protected past the original expiry timestamp. COMMITTED, RELEASED and EXPIRED are terminal: committed inventory cannot be released by MVP expiry/compensation, and released/expired inventory cannot later be committed.
+
+### Sale window and queued bookings
+
+A booking accepted with 202 while the window is open can still fail when its worker reserves after close: QUEUED -> RESERVING -> FAILED (`SALE_WINDOW_CLOSED`), no reservation row and no counter delta. A Booking API rejection before acceptance creates no booking state. The window gates only the None -> HELD transition. Later reservation transitions ignore it. See the [PRD sale window rule](../product/PRD.md#sale-window-rule).
 
 ## Payment knowledge versus actual simulator outcome
 

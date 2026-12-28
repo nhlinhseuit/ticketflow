@@ -1,0 +1,12 @@
+flowchart LR
+    Attendee["Attendee"]
+    Operator["Local demo operator"]
+    subgraph TicketFlow["TicketFlow system boundary - target modular monolith"]
+        Product["Browse events; request GA tickets; simulated payment; status/history; tickets and notifications"]
+    end
+    Mail["Mailpit - local SMTP sink"]
+    Attendee -->|"HTTPS via Web: browse, book, inspect status"| Product
+    Operator -->|"Event setup and workflow inspection"| Product
+    Product -->|"SMTP: local demo email, may duplicate"| Mail
+    Operator -->|"Inspect delivered demo email"| Mail
+    Product -->|"Web: in-app status and ticket readiness"| Attendee

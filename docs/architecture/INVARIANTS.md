@@ -18,6 +18,7 @@ Quantities count tickets, not booking rows. In a coherent committed PostgreSQL s
 | INV-02 | `sold_quantity + active_held_quantity <= total_quantity`. Reservation quantities are positive; held/sold counters reconcile to reservation quantities as defined above. |
 | INV-03 | PostgreSQL alone authorizes allocation with an atomic conditional update requiring sufficient availability. Counter mutation and reservation insert/state change commit or roll back in one Inventory transaction. |
 | INV-04 | Only legal conditional transitions mutate reservations. Duplicate/racing commit, release and expiry cannot move quantity twice. COMMITTED, RELEASED and EXPIRED are terminal in MVP. |
+| INV-16 | New allocation (None -> HELD) succeeds only if the Inventory-owned sale window is open at PostgreSQL transaction time, checked in the same conditional statement as availability. A booking reserved after close fails with `SALE_WINDOW_CLOSED`, holds nothing and never starts payment. The Booking API check is preliminary and never authorizes allocation. Idempotent retry of a pre-close hold returns that hold. |
 
 For quantity q: reserve moves q from available to held; commit moves q from held to sold; release/expiry moves q from held to available. Payment protection and timestamp passage change no counters.
 
@@ -65,5 +66,6 @@ All IDs below already exist in TODO and the linked phase specifications. This ta
 | INV-13 | TICKET-001 | TEST-004: quantity 3, duplicate confirmation and crash after issuance commit before ACK yield three tickets and one logical TicketIssued effect |
 | INV-14 | NOTIF-001 | TEST-004: intent rollback/redelivery, SMTP acceptance-before-SENT crash exposes possible duplicate, retry/failure leaves booking unchanged |
 | INV-15 | CACHE-001/002, READ-001, RES-003 | TEST-004: stale projection/Redis outage during booking and subsequent recovery; PostgreSQL invariants still hold |
+| INV-16 | INV-001, BKG-001, EVT-001 | TEST-002: booking accepted before close but reserved after close fails `SALE_WINDOW_CLOSED` with no reservation, counter change or payment; allocation racing the boundary; retry of a pre-close hold after close returns the original hold. Set the window relative to PostgreSQL `now()`, not an application clock. |
 
 See the [PRD correctness scenario](../product/PRD.md#correctness-acceptance-scenario). TEST-003/005 provide performance evidence with environment metadata, not a capacity guarantee.
